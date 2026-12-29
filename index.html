@@ -222,6 +222,14 @@ function loadLog(){
 function publishLog(cb){
   encJSON({v:1,msgs:S.msgs.slice(-200)}).then(function(ct){mqtt.publish(logTopic,ct,{retain:true,qos1:true,cb:cb});}).catch(function(){});
 }
+function markUsed(h){
+  if(!h)return;
+  if(!S.usedInv)S.usedInv={};
+  if(S.usedInv[h])return;
+  S.usedInv[h]=1;
+  try{localStorage.setItem('wakotak.used',JSON.stringify(S.usedInv));}catch(e){}
+}
+function loadUsed(){try{var r=localStorage.getItem('wakotak.used');if(r)S.usedInv=JSON.parse(r)||{};}catch(e){}}
 function addMemberLocal(m){
   if(!m||!m.u)return;
   if(!S.members)S.members=[];
@@ -277,7 +285,13 @@ function startNet(){
       else if(topic===invTopic){
         decJSON(payload).then(function(obj){
           if(!obj)return;
-          if(obj.iq&&obj.ih===S.invHash){S.invUsed=true;}
+          if(obj.iq){
+            if(obj.ih===S.invHash)S.invUsed=true;
+            if(S.usedInv&&S.usedInv[obj.iq]){
+              encJSON({ih:obj.iq}).then(function(ct){mqtt.publish(invTopic,ct,{});}).catch(function(){});
+            }
+          }
+          if(obj.ih){markUsed(obj.ih);}
           if(obj.iu&&obj.iw){addMemberLocal({u:obj.iu,name:obj.iname,salt:obj.isalt,iter:obj.iiter||PBKDF2_ITER,wrapped:obj.iw});}
         }).catch(function(){});
       }
@@ -378,6 +392,7 @@ function doInvite(password){
           KEY=null;if(mqtt&&mqtt.close)try{mqtt.close();}catch(e){}
           return;
         }
+        markUsed(S.invHash);
         encJSON({ih:S.invHash,used:true}).then(function(ct){mqtt.publish(invTopic,ct,{});}).catch(function(){});
         encJSON({iu:inv.u,iname:inv.name,isalt:r.w.salt,iiter:r.w.iter,iw:r.w.wrapped}).then(function(ct){mqtt.publish(invTopic,ct,{});}).catch(function(){});
         addMemberLocal({u:inv.u,name:inv.name,salt:r.w.salt,iter:r.w.iter,wrapped:r.w.wrapped});
@@ -671,7 +686,7 @@ function boot(){
         KEY=k;
         return crypto.subtle.digest('SHA-256',raw);
       }).then(function(h){
-        ROOM=b64e(h).slice(0,22);loadLog();loadRoster();
+        ROOM=b64e(h).slice(0,22);loadLog();loadRoster();loadUsed();
         S.screen='list';render();hideSplash();startNet();
         setInterval(renderTyping,1500);
         if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(function(){});
