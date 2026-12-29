@@ -316,7 +316,19 @@ function sendTyping(){
   encJSON({n:S.name}).then(function(ct){mqtt.publish(tyTopic,ct,{});}).catch(function(){});
 }
 function sendMedia(blob,kind,name){
-  if(blob.size>1200000){alertBox('الحد الأقصى للملف ١٫٢ ميجابايت.');return;}
+  if(blob.size>20*1024*1024){alertBox('الحد الأقصى للملف ٢٠ ميجابايت.');return;}
+  if(blob.size>1200000){
+    alertBox('بنرفع الملف… ('+fmtSize(blob.size)+')');
+    var fd=new FormData();
+    fd.append('reqtype','fileupload');
+    fd.append('fileToUpload',blob,name);
+    fetch('https://catbox.moe/user/api.php',{method:'POST',body:fd}).then(function(r){return r.text();}).then(function(u){
+      u=(u||'').trim();
+      if(u.indexOf('https://')!==0)throw new Error('bad');
+      pushMsg({id:rid(),n:S.name,k:'file',m:{name:name,size:blob.size,url:u},ts:Date.now()});
+    }).catch(function(){alertBox('الرفع فشل. جرّب تاني أو ملف أصغر من ١٫٢ ميجا.');});
+    return;
+  }
   var id=rid(),fr=new FileReader();
   fr.onload=function(){
     var dataB64=String(fr.result).split(',')[1]||'';
@@ -555,7 +567,8 @@ function renderMessages(){
       else h+='<div class="fs">🎤 جاري تحميل الرسالة الصوتية…</div>';
     }else if(m.k==='file'){
       var fd=S.media[m.id];
-      h+='<a class="fcard" '+(fd&&fd.data?'href="data:'+esc(fd.mime)+';base64,'+fd.data+'" download="'+esc(fd.name||'file')+'"':'')+'><span class="fi">📄</span><span><span class="fn">'+esc((m.m&&m.m.name)||'ملف')+'</span><br><span class="fs">'+esc(fmtSize(m.m&&m.m.size))+(fd&&fd.data?' · اضغط للتحميل':' · جاري التحميل…')+'</span></span></a>';
+      var ext=(m.m&&m.m.url)?m.m.url:'';
+      h+='<a class="fcard" '+(ext?'href="'+esc(ext)+'" target="_blank" rel="noopener"':(fd&&fd.data?'href="data:'+esc(fd.mime)+';base64,'+fd.data+'" download="'+esc(fd.name||'file')+'"':''))+'><span class="fi">📄</span><span><span class="fn">'+esc((m.m&&m.m.name)||'ملف')+'</span><br><span class="fs">'+esc(fmtSize(m.m&&m.m.size))+(ext?' · اضغط للتحميل':(fd&&fd.data?' · اضغط للتحميل':' · جاري التحميل…'))+'</span></span></a>';
     }
     h+='<div class="meta"><span class="ticks'+(mine&&S.acked[m.id]?' ok':'')+'">'+(mine?(S.acked[m.id]?'✓✓':'✓'):'')+'</span><span>'+esc(fmtTime(m.ts))+'</span></div></div></div>';
   });
