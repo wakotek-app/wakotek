@@ -212,6 +212,8 @@ function saveLog(){
 }
 function loadLog(){
   try{var raw=localStorage.getItem('wakotak.log.'+ROOM);if(raw)S.msgs=JSON.parse(raw)||[];}catch(e){}
+  seen={};
+  S.msgs.forEach(function(m){if(m&&m.id)seen[m.id]=1;});
 }
 
 /* ---------- networking ---------- */
@@ -402,8 +404,10 @@ function renderTyping(){
 function renderMessages(){
   var box=$('#msgs');if(!box)return;
   var nearBottom=box.scrollHeight-box.scrollTop-box.clientHeight<120,h='';
-  if(!S.msgs.length)h+='<div class="sys">مفيش رسائل لسه. اكتب أول رسالة.</div>';
-  S.msgs.forEach(function(m){
+  var uniq=[],byId={};
+  S.msgs.forEach(function(m){if(!m||!m.id||byId[m.id])return;byId[m.id]=1;uniq.push(m);});
+  if(!uniq.length)h+='<div class="sys">مفيش رسائل لسه. اكتب أول رسالة.</div>';
+  uniq.forEach(function(m){
     var mine=m.n===S.name;
     h+='<div class="row'+(mine?' me':'')+'"><div class="bubble">';
     if(!mine)h+='<div class="who" style="color:'+memberColor(m.n)+'">'+esc(m.n)+'</div>';
