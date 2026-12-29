@@ -191,8 +191,8 @@ function Mqtt(url,clientId,handlers){
 }
 
 /* ---------- state ---------- */
-var S={screen:'boot',user:'',name:'',msgs:[],acked:{},media:{},typing:{},online:false,installEvent:null,roster:[],linkEntry:null,error:''};
-var mqtt=null,logTopic='',tyTopic='',syncTopic='',mediaBase='',seen={};
+var S={screen:'boot',user:'',name:'',msgs:[],acked:{},media:{},typing:{},online:false,installEvent:null,roster:[],linkEntry:null,invite:null,invUsed:false,members:[],error:''};
+var mqtt=null,logTopic='',tyTopic='',syncTopic='',invTopic='',mediaBase='',seen={};
 
 function saveSession(rawKey){
   try{
@@ -222,6 +222,15 @@ function loadLog(){
 function publishLog(cb){
   encJSON({v:1,msgs:S.msgs.slice(-200)}).then(function(ct){mqtt.publish(logTopic,ct,{retain:true,qos1:true,cb:cb});}).catch(function(){});
 }
+function addMemberLocal(m){
+  if(!m||!m.u)return;
+  if(!S.members)S.members=[];
+  if(!S.members.some(function(x){return x.u===m.u;}))S.members.push(m);
+  try{localStorage.setItem('wakotak.members',JSON.stringify(S.members));}catch(e){}
+  if(!S.roster.some(function(x){return x.u===m.u;})){S.roster.push(m);saveRoster();}
+}
+function loadMembers(){try{var r=localStorage.getItem('wakotak.members');if(r)S.members=JSON.parse(r)||[];}catch(e){}}
+async function sha256b64(str){var h=await crypto.subtle.digest('SHA-256',E.encode(str));return b64e(h);}
 function askForHistory(){
   encJSON({q:1,h:S.msgs.length>0?1:0}).then(function(ct){mqtt.publish(syncTopic,ct,{});}).catch(function(){});
 }
@@ -249,7 +258,7 @@ function handleMedia(id,payload){
   decJSON(payload).then(function(obj){S.media[id]={mime:obj.mime,name:obj.name,data:obj.data};renderMessages();}).catch(function(){});
 }
 function startNet(){
-  logTopic='wakotak/'+ROOM+'/log';tyTopic='wakotak/'+ROOM+'/ty';syncTopic='wakotak/'+ROOM+'/sync';mediaBase='wakotak/'+ROOM+'/m/';
+  logTopic='wakotak/'+ROOM+'/log';tyTopic='wakotak/'+ROOM+'/ty';syncTopic='wakotak/'+ROOM+'/sync';invTopic='wakotak/'+ROOM+'/inv';mediaBase='wakotak/'+ROOM+'/m/';
   mqtt=new Mqtt(BROKER,'wk'+rid(),{
     onConnect:function(){S.online=true;renderHeaderState();askForHistory();},
     onClose:function(){S.online=false;renderHeaderState();setTimeout(function(){try{mqtt.connect();}catch(e){}},3000);},
@@ -265,10 +274,17 @@ function startNet(){
       }
       else if(topic===tyTopic){decJSON(payload).then(function(obj){if(obj&&obj.n&&obj.n!==S.name){S.typing[obj.n]=Date.now();renderTyping();}}).catch(function(){});}
       else if(topic.indexOf(mediaBase)===0){handleMedia(topic.slice(mediaBase.length),payload);}
+      else if(topic===invTopic){
+        decJSON(payload).then(function(obj){
+          if(!obj)return;
+          if(obj.iq&&obj.ih===S.invHash){S.invUsed=true;}
+          if(obj.iu&&obj.iw){addMemberLocal({u:obj.iu,name:obj.iname,salt:obj.isalt,iter:obj.iiter||PBKDF2_ITER,wrapped:obj.iw});}
+        }).catch(function(){});
+      }
     }
   });
   mqtt.connect();
-  mqtt.subscribe(logTopic);mqtt.subscribe(tyTopic);mqtt.subscribe(syncTopic);
+  mqtt.subscribe(logTopic);mqtt.subscribe(tyTopic);mqtt.subscribe(syncTopic);mqtt.subscribe(invTopic);
   S.msgs.forEach(ensureMedia);
 }
 
@@ -316,9 +332,60 @@ function render(){
   var app=$('#app');
   if(S.screen==='login'){app.innerHTML=loginHTML();bindLogin();return;}
   if(S.screen==='panel'){app.innerHTML=panelHTML();bindPanel();return;}
+  if(S.screen==='invite'){app.innerHTML=inviteHTML();bindInvite();return;}
   if(S.screen==='list'){app.innerHTML=listHTML();bindList();return;}
   if(S.screen==='chat'){app.innerHTML=chatHTML();bindChat();renderMessages();renderHeaderState();return;}
   app.innerHTML='<div class="pick"><h1>واكوتك</h1><p>بيفتح…</p></div>';
+}
+function inviteHTML(){
+  var inv=S.invite||{};
+  return '<div class="hdr"><div class="av" style="background:#fff;color:#075E54">و</div><div class="grow"><div class="t">واكوتك</div><div class="s">دعوة للغرفة</div></div></div>'+
+  '<div class="pick"><h1>أهلاً '+esc(inv.name||'')+'</h1><p>اختار باسورد لنفسك. اللينك ده بيتحرق بعد أول استخدام، والباسورد هو اللي هتفتح بيه بعد كده.</p>'+
+  '<div class="field"><label>الباسورد الجديد</label><input id="ip1" type="password" autocomplete="new-password"></div>'+
+  '<div class="field"><label>تأكيد الباسورد</label><input id="ip2" type="password" autocomplete="new-password"></div>'+
+  '<div class="err" id="ierr">'+esc(S.error||'')+'</div>'+
+  '<button class="btn" id="igo">دخول الغرفة</button></div>';
+}
+function bindInvite(){
+  var b=$('#igo');if(!b)return;
+  b.onclick=function(){
+    var p1=$('#ip1').value||'',p2=$('#ip2').value||'';
+    if(p1.length<8){S.error='الباسورد ٨ حروف على الأقل.';render();return;}
+    if(p1!==p2){S.error='الباسورد مش متطابق.';render();return;}
+    S.error='';doInvite(p1);
+  };
+}
+function doInvite(password){
+  var inv=S.invite;
+  if(!inv){S.error='الدعوة مش مقروءة.';render();return;}
+  unwrapRoomKey(inv.token,inv).then(function(raw){
+    return wrapRoomKey(raw,password).then(function(w){return {raw:raw,w:w};});
+  }).then(function(r){
+    S.rawKey=r.raw;S.user=inv.u;S.name=inv.name;
+    return crypto.subtle.digest('SHA-256',r.raw).then(function(h){
+      ROOM=b64e(h).slice(0,22);return importAes(r.raw);
+    }).then(function(k){
+      KEY=k;loadLog();loadMembers();
+      S.screen='list';render();startNet();
+      setInterval(renderTyping,1500);
+      if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(function(){});
+      hideSplash();
+      encJSON({iq:S.invHash}).then(function(ct){mqtt.publish(invTopic,ct,{});}).catch(function(){});
+      setTimeout(function(){
+        if(S.invUsed){
+          S.screen='invite';S.error='الدعوة استُخدمت قبل كده. اطلب دعوة جديدة من صاحب الغرفة.';render();
+          try{localStorage.removeItem('wakotak.session');}catch(e){}
+          KEY=null;if(mqtt&&mqtt.close)try{mqtt.close();}catch(e){}
+          return;
+        }
+        encJSON({ih:S.invHash,used:true}).then(function(ct){mqtt.publish(invTopic,ct,{});}).catch(function(){});
+        encJSON({iu:inv.u,iname:inv.name,isalt:r.w.salt,iiter:r.w.iter,iw:r.w.wrapped}).then(function(ct){mqtt.publish(invTopic,ct,{});}).catch(function(){});
+        addMemberLocal({u:inv.u,name:inv.name,salt:r.w.salt,iter:r.w.iter,wrapped:r.w.wrapped});
+        saveSession(r.raw);
+        history.replaceState(null,'',location.pathname);
+      },2600);
+    });
+  }).catch(function(){S.error='الدعوة مش صالحة.';render();});
 }
 function loginHTML(){
   var entry=S.linkEntry;
@@ -377,7 +444,8 @@ function panelHTML(){
   '<div class="field" style="margin-top:8px"><label>اسم المستخدم</label><input id="nu" autocapitalize="none" spellcheck="false" placeholder="koko"></div>'+
   '<div class="field" style="margin-top:8px"><label>الباسورد</label><input id="np" placeholder="اكتب باسورد قوي"></div>'+
   '<div class="err" id="perr"></div>'+
-  '<button class="btn" id="padd" style="margin-bottom:14px">أضف العضو وطلع اللينك</button>';
+  '<button class="btn" id="padd" style="margin-bottom:14px">أضف العضو وطلع اللينك</button>'+
+  '<button class="btn sec" id="pinv" style="margin-bottom:14px">دعوة جديدة (لينك يُستخدم مرة واحدة)</button>';
   h+='<h2>لينك العضو الجديد</h2><textarea class="links" id="plink" readonly placeholder="هيظهر هنا بعد الإضافة"></textarea>'+
   '<p style="font-size:12px;color:#667781">انسخ اللينك ده وابعته للعضو مع الباسورد اللي كتبته. اللينك فيه النسخة الملفوفة من مفتاح الغرفة، من غير أي باسورد.</p>';
   h+='<h2>ملف الأعضاء (members.json)</h2><textarea class="links" id="pjson" readonly></textarea>'+
@@ -394,6 +462,19 @@ function bindPanel(){
     };
   });
   var j=$('#pjson');if(j)j.value=JSON.stringify({v:1,iter:PBKDF2_ITER,members:S.roster.map(function(m){return {u:m.u,name:m.name,salt:m.salt,iter:m.iter,wrapped:m.wrapped};})},null,2);
+  var inv=$('#pinv');if(inv)inv.onclick=function(){
+    var name=($('#nn').value||'').trim(),u=($('#nu').value||'').trim().toLowerCase();
+    var err=$('#perr');
+    if(!name||!u){if(err)err.textContent='اكتب الاسم واسم المستخدم الأول.';return;}
+    if(S.roster.some(function(m){return m.u===u;})){if(err)err.textContent='اسم المستخدم موجود.';return;}
+    var raw=new Uint8Array(18);crypto.getRandomValues(raw);
+    var token=b64e(raw);
+    wrapRoomKey(S.rawKey,token).then(function(w){
+      var link=location.origin+location.pathname+'#inv='+encodeURIComponent(token)+'&u='+encodeURIComponent(u)+'&n='+encodeURIComponent(name)+'&s='+encodeURIComponent(w.salt)+'&w='+encodeURIComponent(w.wrapped);
+      var l=$('#plink');if(l)l.value=link;
+      if(err)err.textContent='';
+    }).catch(function(){if(err)err.textContent='حصل خطأ في التشفير.';});
+  };
   var add=$('#padd');if(add)add.onclick=function(){
     var name=($('#nn').value||'').trim(),u=($('#nu').value||'').trim().toLowerCase(),p=$('#np').value||'';
     var err=$('#perr');
@@ -410,7 +491,19 @@ function bindPanel(){
   };
 }
 function saveRoster(){try{localStorage.setItem('wakotak.roster',JSON.stringify(S.roster));}catch(e){}}
-function loadRoster(){try{var r=localStorage.getItem('wakotak.roster');if(r)S.roster=JSON.parse(r)||[];}catch(e){}}
+function loadRoster(){
+  try{var r=localStorage.getItem('wakotak.roster');if(r)S.roster=JSON.parse(r)||[];}catch(e){}
+  if(!S.roster.length){
+    fetch('members.json',{cache:'no-store'}).then(function(r){return r.json();}).then(function(j){
+      var list=(j&&j.members)||[];
+      if(list.length&&!S.roster.length){
+        S.roster=list.map(function(m){return {u:m.u,name:m.name,salt:m.salt,iter:m.iter||PBKDF2_ITER,wrapped:m.wrapped};});
+        saveRoster();
+        if(S.screen==='panel')render();
+      }
+    }).catch(function(){});
+  }
+}
 
 function updateGo(){
   var box=$('#msgs'),b=$('#gobtn');
@@ -534,8 +627,11 @@ function stopRecording(){if(recorder&&recorder.state!=='inactive')recorder.stop(
 /* ---------- auth ---------- */
 function doLogin(u,p){
   var entry=S.linkEntry||null;
-  var lookup=entry?Promise.resolve(entry):fetch('members.json',{cache:'no-store'}).then(function(r){return r.json();}).then(function(j){
-    var list=(j&&j.members)||[];return list.filter(function(m){return String(m.u).toLowerCase()===u;})[0]||null;
+  var lookup=entry?Promise.resolve(entry):Promise.resolve((S.members||[]).filter(function(m){return String(m.u).toLowerCase()===u;})[0]||null).then(function(local){
+    if(local)return local;
+    return fetch('members.json',{cache:'no-store'}).then(function(r){return r.json();}).then(function(j){
+      var list=(j&&j.members)||[];return list.filter(function(m){return String(m.u).toLowerCase()===u;})[0]||null;
+    });
   });
   lookup.then(function(m){
     if(!m){S.error='اسم المستخدم مش موجود.';render();return;}
@@ -582,6 +678,13 @@ function boot(){
       });
       return;
     }
+  }
+  var iv=params.get('inv');
+  if(iv){
+    var iu=params.get('u')||'',inm=params.get('n')||iu,is=params.get('s')||'',iw=params.get('w')||'';
+    S.invite={token:iv,u:iu.toLowerCase(),name:inm,salt:is,wrapped:iw,iter:PBKDF2_ITER};
+    sha256b64(iv).then(function(h){S.invHash=h;});
+    S.screen='invite';render();hideSplash();return;
   }
   var u=params.get('u'),s=params.get('s'),w=params.get('w');
   if(u&&s&&w){S.linkEntry={u:u.toLowerCase(),name:u,salt:s,wrapped:w,iter:PBKDF2_ITER};}
