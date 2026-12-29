@@ -202,86 +202,30 @@ function Mqtt(url,clientId,handlers){
 
 /* ---------- state ---------- */
 var S={screen:'boot',user:'',name:'',msgs:[],acked:{},media:{},typing:{},online:false,reply:null,installEvent:null,roster:[],linkEntry:null,invite:null,invUsed:false,members:[],error:''};
-var mqtt=null,logTopic='',tyTopic='',syncTopic='',invTopic='',mediaBase='',pushTopic='',seen={};
+var mqtt=null,logTopic='',tyTopic='',syncTopic='',invTopic='',mediaBase='',seen={};
 
-function idbOpen(){
-  return new Promise(function(res,rej){
-    try{
-      var r=indexedDB.open('wakotak',1);
-      r.onupgradeneeded=function(){try{r.result.createObjectStore('kv');}catch(e){}};
-      r.onsuccess=function(){res(r.result);};
-      r.onerror=function(){rej(r.error);};
-    }catch(e){rej(e);}
-  });
-}
-function idbSet(k,v){
-  return idbOpen().then(function(db){
-    return new Promise(function(res,rej){
-      try{
-        var tx=db.transaction('kv','readwrite');
-        tx.objectStore('kv').put(v,k);
-        tx.oncomplete=function(){res(1);};
-        tx.onerror=function(){rej(tx.error);};
-      }catch(e){rej(e);}
-    });
-  }).catch(function(){return 0;});
-}
-function idbGet(k){
-  return idbOpen().then(function(db){
-    return new Promise(function(res,rej){
-      try{
-        var tx=db.transaction('kv','readonly');
-        var rq=tx.objectStore('kv').get(k);
-        rq.onsuccess=function(){res(rq.result||null);};
-        rq.onerror=function(){rej(rq.error);};
-      }catch(e){rej(e);}
-    });
-  }).catch(function(){return null;});
-}
 function saveSession(rawKey){
-  if(rawKey)S.rawKey=rawKey;
-  var o={k:b64e(S.rawKey),u:S.user,name:S.name,ts:Date.now()};
-  var j=JSON.stringify(o);
   try{
-    localStorage.setItem('wakotak.session',j);
-    localStorage.setItem('wakotak.session.bak',j);
-    localStorage.setItem('wakotak.session.bak2',j);
+    localStorage.setItem('wakotak.session',JSON.stringify({k:b64e(rawKey),u:S.user,name:S.name}));
+    localStorage.setItem('wakotak.log.'+ROOM,JSON.stringify(S.msgs.slice(-200)));
   }catch(e){}
-  try{idbSet('session',o);}catch(e){}
-  saveLog();
-}
-function readSess(){
-  var keys=['wakotak.session','wakotak.session.bak','wakotak.session.bak2'];
-  for(var i=0;i<keys.length;i++){
-    try{
-      var raw=localStorage.getItem(keys[i]);
-      if(raw){var o=JSON.parse(raw);if(o&&o.k)return o;}
-    }catch(e){}
-  }
-  return null;
 }
 function loadSession(){
-  var o=readSess();
-  if(o)return Promise.resolve(o);
-  return idbGet('session').then(function(v){
-    if(v&&v.k){try{localStorage.setItem('wakotak.session',JSON.stringify(v));}catch(e){}return v;}
-    return null;
-  });
+  try{
+    var raw=localStorage.getItem('wakotak.session');
+    if(!raw)return null;
+    var o=JSON.parse(raw);
+    if(!o||!o.k)return null;
+    return o;
+  }catch(e){return null;}
 }
 function saveLog(){
-  var j=JSON.stringify(S.msgs.slice(-200));
-  try{localStorage.setItem('wakotak.log.'+ROOM,j);}catch(e){}
-  try{idbSet('log.'+ROOM,S.msgs.slice(-200));}catch(e){}
+  try{localStorage.setItem('wakotak.log.'+ROOM,JSON.stringify(S.msgs.slice(-200)));}catch(e){}
 }
 function loadLog(){
   try{var raw=localStorage.getItem('wakotak.log.'+ROOM);if(raw)S.msgs=JSON.parse(raw)||[];}catch(e){}
   seen={};
   S.msgs.forEach(function(m){if(m&&m.id)seen[m.id]=1;});
-  if(!S.msgs.length){
-    idbGet('log.'+ROOM).then(function(v){
-      if(v&&v.length){S.msgs=v;seen={};S.msgs.forEach(function(m){if(m&&m.id)seen[m.id]=1;});renderMessages();}
-    }).catch(function(){});
-  }
 }
 
 /* ---------- networking ---------- */
@@ -311,11 +255,7 @@ function askForHistory(){
 function mergeMsgs(list){
   var changed=false;
   list.forEach(function(m){if(m&&m.id&&!seen[m.id]){seen[m.id]=1;S.msgs.push(m);changed=true;}});
-  if(changed){
-    var fromOther=0;list.forEach(function(m){if(m&&m.n&&m.n!==S.name)fromOther=1;});
-    S.msgs.sort(function(a,b){return (a.ts||0)-(b.ts||0);});saveLog();renderMessages();S.msgs.forEach(ensureMedia);
-    if(fromOther)bumpUnread();
-  }
+  if(changed){S.msgs.sort(function(a,b){return (a.ts||0)-(b.ts||0);});saveLog();renderMessages();S.msgs.forEach(ensureMedia);}
 }
 function ensureMedia(m){
   if(m.k==='text'||!m.m)return;
@@ -336,7 +276,7 @@ function handleMedia(id,payload){
   decJSON(payload).then(function(obj){S.media[id]={mime:obj.mime,name:obj.name,data:obj.data};renderMessages();}).catch(function(){});
 }
 function startNet(){
-  logTopic='wakotak/'+ROOM+'/log';tyTopic='wakotak/'+ROOM+'/ty';syncTopic='wakotak/'+ROOM+'/sync';invTopic='wakotak/'+ROOM+'/inv';mediaBase='wakotak/'+ROOM+'/m/';pushTopic='wakotak/'+ROOM+'/push';
+  logTopic='wakotak/'+ROOM+'/log';tyTopic='wakotak/'+ROOM+'/ty';syncTopic='wakotak/'+ROOM+'/sync';invTopic='wakotak/'+ROOM+'/inv';mediaBase='wakotak/'+ROOM+'/m/';
   mqtt=new Mqtt(BROKER,'wk'+rid(),{
     onConnect:function(){S.online=true;renderHeaderState();askForHistory();},
     onClose:function(){S.online=false;renderHeaderState();setTimeout(function(){try{mqtt.connect();}catch(e){}},3000);},
@@ -352,9 +292,6 @@ function startNet(){
       }
       else if(topic===tyTopic){decJSON(payload).then(function(obj){if(obj&&obj.n&&obj.n!==S.name){S.typing[obj.n]=Date.now();renderTyping();}}).catch(function(){});}
       else if(topic.indexOf(mediaBase)===0){handleMedia(topic.slice(mediaBase.length),payload);}
-      else if(topic===pushTopic){
-        decJSON(payload).then(function(obj){if(obj)handlePushMsg(obj);}).catch(function(){});
-      }
       else if(topic===invTopic){
         decJSON(payload).then(function(obj){
           if(!obj)return;
@@ -372,7 +309,6 @@ function startNet(){
   });
   mqtt.connect();
   mqtt.subscribe(logTopic);mqtt.subscribe(tyTopic);mqtt.subscribe(syncTopic);mqtt.subscribe(invTopic);
-  try{S.myEndpoint=localStorage.getItem('wakotak.myendpoint')||'';}catch(e){}
   S.msgs.forEach(ensureMedia);
 }
 
@@ -380,7 +316,6 @@ function startNet(){
 function pushMsg(m){
   S.msgs.push(m);seen[m.id]=1;saveLog();renderMessages();
   publishLog(function(){S.acked[m.id]=1;renderMessages();});
-  try{pushNotify(m);}catch(e){}
 }
 function sendText(text){
   text=text.trim();if(!text)return;
@@ -395,7 +330,19 @@ function sendTyping(){
 }
 function sendMedia(blob,kind,name){
   var rp=S.reply;S.reply=null;renderReplyPreview();
-  if(blob.size>1200000){alertBox('الملف كبير — أقصى حجم ١٫٢ ميجا.');return;}
+  if(blob.size>20*1024*1024){alertBox('الحد الأقصى للملف ٢٠ ميجابايت.');return;}
+  if(blob.size>1200000){
+    alertBox('بنرفع الملف… ('+fmtSize(blob.size)+')');
+    var fd=new FormData();
+    fd.append('reqtype','fileupload');
+    fd.append('fileToUpload',blob,name);
+    fetch('https://catbox.moe/user/api.php',{method:'POST',body:fd}).then(function(r){return r.text();}).then(function(u){
+      u=(u||'').trim();
+      if(u.indexOf('https://')!==0)throw new Error('bad');
+      var mm1={id:rid(),n:S.name,k:'file',m:{name:name,size:blob.size,url:u},ts:Date.now()};if(rp)mm1.r=rp;pushMsg(mm1);
+    }).catch(function(){alertBox('الرفع فشل. جرّب تاني أو ملف أصغر من ١٫٢ ميجا.');});
+    return;
+  }
   var id=rid(),fr=new FileReader();
   fr.onload=function(){
     var dataB64=String(fr.result).split(',')[1]||'';
@@ -491,7 +438,6 @@ function loginHTML(){
     h+='<div class="field"><label>اسم المستخدم</label><input id="u" autocomplete="username" autocapitalize="none" spellcheck="false"></div>';
   }
   h+='<div class="field"><label>الباسورد</label><input id="p" type="password" autocomplete="current-password"></div>'+
-  '<label style="display:flex;gap:8px;align-items:center;font-size:13px;margin:4px 0 10px;color:#111b21"><input type="checkbox" id="keep" checked> فضلني داخل (مش هيطلب باسورد تاني)</label>'+
   '<div class="err" id="err">'+esc(S.error||'')+'</div>'+
   '<button class="btn" id="go">دخول</button>'+
   '<p style="font-size:12px">مفيش حساب؟ اطلب من صاحب الغرفة يضيفك.</p></div>';
@@ -511,7 +457,6 @@ function bindLogin(){
 function listHTML(){
   var last=S.msgs[S.msgs.length-1],pv=last?previewOf(last):'ابدأ الكلام',when=last?fmtTime(last.ts):'';
   var h='<div class="hdr"><div class="av" style="background:#fff;color:#075E54">و</div><div class="grow"><div class="t">واكوتك</div><div class="s">'+(S.online?'متصل · '+esc(S.name):'بيحاول يتصل…')+'</div></div>'+
-  '<button class="icon" id="notif" title="الإشعارات">🔔</button>'+
   (S.user==='hany'?'<button class="icon" id="admin" title="إدارة الأعضاء">⚙</button>':'')+
   '<button class="icon" id="logout" title="خروج">⎋</button></div>'+
   '<div class="list"><div class="item" id="openchat"><div class="av" style="background:#128c7e">ف</div><div style="min-width:0"><div class="nm">الفريق</div><div class="pv">'+esc(pv)+'</div></div><div class="rt">'+esc(when)+'<br><span class="badge">'+S.msgs.length+'</span></div></div></div>';
@@ -652,7 +597,7 @@ function renderMessages(){
     var mine=m.n===S.name;
     h+='<div class="row'+(mine?' me':'')+'" id="m-'+esc(m.id)+'"><div class="bubble">';
     if(!mine)h+='<div class="who" style="color:'+memberColor(m.n)+'">'+esc(m.n)+'</div>';
-    if(m.r)h+='<div class="q" role="button" tabindex="0" aria-label="الرسالة الأصلية" data-goto="'+esc(m.r.id||'')+'"><span class="qn" style="color:'+memberColor(m.r.n||'')+'">'+esc(m.r.n||'')+'</span><span class="qt">'+esc(m.r.t||'')+'</span></div>';
+    if(m.r)h+='<div class="q" data-goto="'+esc(m.r.id||'')+'"><span class="qn" style="color:'+memberColor(m.r.n||'')+'">'+esc(m.r.n||'')+'</span><span class="qt">'+esc(m.r.t||'')+'</span></div>';
     if(m.k==='text'){h+='<div class="txt">'+esc(m.t)+'</div>';}
     else if(m.k==='img'){
       var md=S.media[m.id];
@@ -666,7 +611,8 @@ function renderMessages(){
       else h+='<div class="fs">🎤 جاري تحميل الرسالة الصوتية…</div>';
     }else if(m.k==='file'){
       var fd=S.media[m.id];
-      h+='<a class="fcard" '+(fd&&fd.data?'href="data:'+esc(fd.mime)+';base64,'+fd.data+'" download="'+esc(fd.name||'file')+'"':'')+'><span class="fi">📄</span><span><span class="fn">'+esc((m.m&&m.m.name)||'ملف')+'</span><br><span class="fs">'+esc(fmtSize(m.m&&m.m.size))+(fd&&fd.data?' · اضغط للتحميل':' · جاري التحميل…')+'</span></span></a>';
+      var ext=(m.m&&m.m.url)?m.m.url:'';
+      h+='<a class="fcard" '+(ext?'href="'+esc(ext)+'" target="_blank" rel="noopener"':(fd&&fd.data?'href="data:'+esc(fd.mime)+';base64,'+fd.data+'" download="'+esc(fd.name||'file')+'"':''))+'><span class="fi">📄</span><span><span class="fn">'+esc((m.m&&m.m.name)||'ملف')+'</span><br><span class="fs">'+esc(fmtSize(m.m&&m.m.size))+(ext?' · اضغط للتحميل':(fd&&fd.data?' · اضغط للتحميل':' · جاري التحميل…'))+'</span></span></a>';
     }
     h+='<div class="meta"><button class="rbtn" data-reply="'+esc(m.id)+'" aria-label="رد">↩</button><span class="ticks'+(mine&&S.acked[m.id]?' ok':'')+'">'+(mine?(S.acked[m.id]?'✓✓':'✓'):'')+'</span><span>'+esc(fmtTime(m.ts))+'</span></div></div></div>';
   });
@@ -676,7 +622,7 @@ function renderMessages(){
   box.onscroll=updateGo;
   updateGo();
   box.querySelectorAll('.rbtn').forEach(function(b){b.onclick=function(e){e.stopPropagation();var id=b.getAttribute('data-reply');for(var i=0;i<S.msgs.length;i++){if(S.msgs[i].id===id){setReply(S.msgs[i]);break;}}}});
-  box.querySelectorAll('.q').forEach(function(q){q.onclick=function(){gotoMsg(q.getAttribute('data-goto'));};q.onkeydown=function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();gotoMsg(q.getAttribute('data-goto'));}};});
+  box.querySelectorAll('.q').forEach(function(q){q.onclick=function(){gotoMsg(q.getAttribute('data-goto'));};});
   box.querySelectorAll('img.photo').forEach(function(img){
     img.onclick=function(){
       var md=S.media[img.getAttribute('data-id')];if(!md)return;
@@ -688,15 +634,9 @@ function renderMessages(){
 function bindList(){
   var oc=$('#openchat');if(oc)oc.onclick=function(){S.screen='chat';render();};
   var ib=$('#install');if(ib)ib.onclick=function(){if(S.installEvent){S.installEvent.prompt();S.installEvent=null;}};
-  var nb=$('#notif');if(nb)nb.onclick=function(){openNotif();};
   var ad=$('#admin');if(ad)ad.onclick=function(){S.screen='panel';render();};
   var lo=$('#logout');if(lo)lo.onclick=function(){
-    try{
-      localStorage.removeItem('wakotak.session');
-      localStorage.removeItem('wakotak.session.bak');
-      localStorage.removeItem('wakotak.session.bak2');
-    }catch(e){}
-    try{idbSet('session',null);}catch(e){}
+    try{localStorage.removeItem('wakotak.session');}catch(e){}
     if(mqtt&&mqtt.close)try{mqtt.close();}catch(e){}
     KEY=null;S.msgs=[];seen={};S.media={};
     location.hash='';location.reload();
@@ -794,33 +734,26 @@ function doLogin(u,p){
 function hideSplash(){var s=$('#splash');if(s){s.classList.add('hide');setTimeout(function(){if(s.parentNode)s.parentNode.removeChild(s);},500);}}
 
 /* ---------- boot ---------- */
-function enterSession(sess){
-  if(!sess)return false;
-  var raw;
-  try{raw=b64d(sess.k);}catch(e){raw=null;}
-  if(!raw||raw.length!==32)return false;
-  S.user=sess.u;S.name=sess.name||sess.u;S.rawKey=raw;
-  importAes(raw).then(function(k){
-    KEY=k;
-    return crypto.subtle.digest('SHA-256',raw);
-  }).then(function(h){
-    ROOM=b64e(h).slice(0,22);loadLog();loadRoster();loadUsed();
-    S.screen='list';render();hideSplash();startNet();
-    setInterval(renderTyping,1500);
-    if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(function(){});
-    saveSession(raw);
-  }).catch(function(){S.screen='login';render();hideSplash();});
-  return true;
-}
 function boot(){
   var params=new URLSearchParams(location.hash.replace(/^#/,''));
-  if(enterSession(readSess()))return;
-  loadSession().then(function(sess){
-    if(enterSession(sess))return;
-    bootNoSession(params);
-  }).catch(function(){bootNoSession(params);});
-}
-function bootNoSession(params){
+  var sess=loadSession();
+  if(sess){
+    var raw;
+    try{raw=b64d(sess.k);}catch(e){raw=null;}
+    if(raw&&raw.length===32){
+      S.user=sess.u;S.name=sess.name||sess.u;S.rawKey=raw;
+      importAes(raw).then(function(k){
+        KEY=k;
+        return crypto.subtle.digest('SHA-256',raw);
+      }).then(function(h){
+        ROOM=b64e(h).slice(0,22);loadLog();loadRoster();loadUsed();
+        S.screen='list';render();hideSplash();startNet();
+        setInterval(renderTyping,1500);
+        if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(function(){});
+      });
+      return;
+    }
+  }
   var iv=params.get('inv');
   if(iv){
     var iu=params.get('u')||'',inm=params.get('n')||iu,is=params.get('s')||'',iw=params.get('w')||'';
@@ -833,14 +766,7 @@ function bootNoSession(params){
   S.screen='login';render();hideSplash();
 }
 window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();S.installEvent=e;if(S.screen==='list')render();});
-if(document.readyState!=='loading')boot();else document.addEventListener('DOMContentLoaded',boot);/* notifications disabled in this build */
-function pushNotify(){}
-function handlePushMsg(){}
-function bumpUnread(){}
-function clearUnread(){}
-function openNotif(){}
-document.addEventListener('visibilitychange',function(){if(!document.hidden)clearUnread();});
-window.addEventListener('focus',clearUnread);
+if(document.readyState!=='loading')boot();else document.addEventListener('DOMContentLoaded',boot);
 })();
 </script>
 </body>
